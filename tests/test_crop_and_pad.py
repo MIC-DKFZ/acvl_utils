@@ -1,5 +1,6 @@
 import tracemalloc
 import unittest
+import unittest.mock
 
 import blosc2
 import numpy as np
@@ -387,6 +388,29 @@ class TestCropAndPadCastConstant(unittest.TestCase):
         out = crop_and_pad_nd(torch.from_numpy(self.seg), [[20, 24], [0, 4], [3, 5]], -1, cast_cropped_to=torch.int16)
         self.assertEqual(out.dtype, torch.int16)
         self.assertTrue(torch.all(out == -1))
+
+    def test_blosc2_padded_random_bboxes(self):
+        # constant padding of a blosc2 array, with and without a cast, against numpy; through NDArray.read_into
+        # where blosc2 has it (the interior of the output is a strided view), else through image[slices]
+        rng = np.random.default_rng(1)
+        data = rng.normal(0, 100, (3, 23, 31, 17)).astype(np.float32)
+        arr = blosc2.asarray(data, chunks=(1, 8, 16, 8), blocks=(1, 4, 8, 4))
+        for _ in range(40):
+            bbox = [[int(lo), int(lo + rng.integers(1, s + 10))] for lo, s in
+                    zip(rng.integers(-6, np.array(data.shape[1:]) - 1), data.shape[1:])]
+            for cast in (None, np.float16, np.int16):
+                expected = crop_and_pad_nd(data, bbox, -3, cast_cropped_to=cast)
+                out = crop_and_pad_nd(arr, bbox, -3, cast_cropped_to=cast)
+                self.assertEqual(out.dtype, expected.dtype)
+                np.testing.assert_array_equal(out, expected)
+
+    def test_blosc2_padded_uses_read_into(self):
+        if not hasattr(blosc2.NDArray, 'read_into'):
+            self.skipTest('this blosc2 has no NDArray.read_into')
+        arr = blosc2.asarray(self.seg)
+        with unittest.mock.patch.object(blosc2.NDArray, '__getitem__', side_effect=AssertionError('temporary')):
+            out = crop_and_pad_nd(arr, self.bbox, -1)
+        np.testing.assert_array_equal(out, self.expected.astype(np.int8))
 
     def test_out_of_range_pad_value_wraps_like_np_pad(self):
         img = np.arange(24, dtype=np.uint8).reshape(4, 6)

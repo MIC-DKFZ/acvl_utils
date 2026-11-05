@@ -288,7 +288,13 @@ def crop_and_pad_nd(
     if pad_mode == 'constant' and np.any(padding) and np.ndim(pad_value) == 0 and \
             isinstance(image, (np.ndarray, blosc2.ndarray.NDArray)):
         padded_cropped = np.empty(target_shape, dtype=cast_cropped_to if cast_cropped_to is not None else image.dtype)
-        padded_cropped[tuple(slice(b, s - a) for (b, a), s in zip(padding, target_shape))] = image[tuple(slices)]
+        interior = tuple(slice(b, s - a) for (b, a), s in zip(padding, target_shape))
+        if isinstance(image, blosc2.ndarray.NDArray) and hasattr(image, 'read_into'):
+            # blosc2 with NDArray.read_into (python-blosc2 after 4.14): decompress straight into the interior instead
+            # of into a temporary that is then copied. Casting as the assignment below does
+            image.read_into(padded_cropped[interior], tuple(slices), casting='unsafe')
+        else:
+            padded_cropped[interior] = image[tuple(slices)]
         # a numpy scalar like np.pad uses: -1 into uint8 then wraps around as it did there instead of raising
         fill = np.asarray(pad_value)[()]
         for d, (pad_before, pad_after) in enumerate(padding):
